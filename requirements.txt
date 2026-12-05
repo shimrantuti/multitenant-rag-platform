@@ -1,0 +1,8 @@
+fastapi[standard]
+sqlalchemy[asyncio]
+asyncpg
+alembic
+pgvector
+pydantic-settings
+python-jose[cryptography]
+passlib[bcrypt]
