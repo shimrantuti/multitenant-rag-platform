@@ -1,5 +1,4 @@
-
-from contextlib import asynccontextmanager
+﻿from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -9,6 +8,7 @@ from app.db.session import get_db, engine
 from app.db.base import Base
 from app.models import tenant, document
 from app.api.auth import router as auth_router
+from app.api.documents import router as documents_router
 
 
 @asynccontextmanager
@@ -30,6 +30,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(documents_router)
 
 
 @app.get("/health")
