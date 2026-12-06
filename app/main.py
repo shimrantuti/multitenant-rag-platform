@@ -1,20 +1,36 @@
+
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.db.session import get_db, engine
 from app.db.base import Base
-from app.models import tenant, document  # Models ko import karna zaroori hai taaki Base unhe pehchane
+from app.models import tenant, document
+from app.api.auth import router as auth_router
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # App start hote hi pgvector extension on karega aur saari tables banayega
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
     yield
 
+
 app = FastAPI(title="Multi-Tenant RAG Platform", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth_router)
+
 
 @app.get("/health")
 async def health_check(db: AsyncSession = Depends(get_db)):
