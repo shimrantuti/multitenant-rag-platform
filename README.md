@@ -5,7 +5,7 @@ A production-grade document Q&A backend built with **FastAPI**, **Async SQLAlche
 
 ---
 
-## Architecture & Progress (Steps 1–5)
+## Architecture & Progress (Steps 1–4)
 
 ### Step 1 & 2: Infrastructure & Multi-Tenant Database Layer (`docker-compose.yml`, `app/db/`, `app/models/`)
 - **Containerized Services:** Runs PostgreSQL 16 (with `pgvector` for semantic vector search) on host port `5435` and Redis 7 on port `6379` using persistent named volumes.
@@ -69,11 +69,11 @@ A production-grade document Q&A backend built with **FastAPI**, **Async SQLAlche
 - **Problem:** Swagger's Authorize modal sends credentials in a `username` form field, causing login failures when entering an organization name or mismatched email.
 - **Fix:** Mapped `form_data.username` to email lookup in `POST /auth/login` and authenticated with the registered email (`shimran2025@gmail.com`).
 
-### 7. `[Step 5]` Pydantic `extra_forbidden` on `.env` API Key
+### 7. `[Step 4]` Pydantic `extra_forbidden` on `.env` API Key
 - **Problem:** Adding `GEMINI_API_KEY` to `.env` raised `ValidationError: Extra inputs are not permitted` at startup.
 - **Fix:** Declared `GEMINI_API_KEY: str | None = None` and configured `extra="ignore"` in `app/core/config.py`.
 
-### 8. `[Step 5]` Deprecated Gemini Model (`404 NOT_FOUND`) & High Cold-Start Latency (`~144s`)
+### 8. `[Step 4]` Deprecated Gemini Model (`404 NOT_FOUND`) & High Cold-Start Latency (`~144s`)
 - **Problem:** Deprecated model identifiers returned `404 NOT_FOUND`, and synchronous embedding/LLM calls without an HTTP timeout blocked the event loop on cold start.
 - **Fix:** Updated the model identifier to `gemini-3.8-flash`, reused a singleton `genai.Client` with a `15000 ms` timeout, and offloaded sync calls with `asyncio.to_thread()`.
 
