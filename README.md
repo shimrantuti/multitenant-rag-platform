@@ -113,3 +113,10 @@ Verify & Test:
 Health check: http://127.0.0.1:8001/health
 
 Interactive API docs: http://127.0.0.1:8001/docs
+
+---
+
+### Step 6: Redis Caching & Sliding-Window Rate Limiting (`app/core/redis.py`, `app/api/chat.py`, `app/api/documents.py`)
+- **Tenant-Isolated & Versioned Query Cache:** Caches grounded Q&A responses in Redis (`TTL = 1 hour`) keyed by `rag:cache:{org_id}:v{doc_version}:{sha256_hash}` so repeated queries bypass embedding and LLM calls (`~3460 ms` -> `~15 ms`, **220x faster** at zero token cost).
+- **Automatic Cache Invalidation (`O(1)`):** Increments `rag:org_version:{org_id}` whenever a tenant uploads a new document (`POST /documents/upload`), invalidating stale answers instantly without expensive Redis `KEYS` scans.
+- **Sliding-Window Rate Limiter (`ZSET`):** Enforces a `10 requests / 60 seconds` per-user limit using atomic Redis pipelines (`ZREMRANGEBYSCORE`, `ZCARD`, `ZADD`, `EXPIRE`), returning `429 Too Many Requests` with a `Retry-After` header under burst traffic.

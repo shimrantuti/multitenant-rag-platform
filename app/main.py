@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redis import redis_client
 from app.db.session import get_db, engine
 from app.db.base import Base
 from app.models import tenant, document
@@ -18,6 +19,7 @@ async def lifespan(app: FastAPI):
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
     yield
+    await redis_client.aclose()
 
 
 app = FastAPI(title="Multi-Tenant RAG Platform", lifespan=lifespan)
@@ -38,4 +40,9 @@ app.include_router(chat_router)
 @app.get("/health")
 async def health_check(db: AsyncSession = Depends(get_db)):
     await db.execute(text("SELECT 1"))
-    return {"status": "healthy", "database": "connected"}
+    redis_ok = await redis_client.ping()
+    return {
+        "status": "healthy",
+        "database": "connected",
+        "redis": "connected" if redis_ok else "disconnected",
+    }

@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.redis import bump_org_doc_version
 from app.db.session import get_db
 from app.models.document import Document, DocumentChunk
 from app.models.tenant import User
@@ -64,6 +65,9 @@ async def upload_document(
 
     doc.status = "completed"
     await db.commit()
+
+    # 4. Invalidate previous Redis Q&A cache entries for this organization
+    await bump_org_doc_version(current_user.org_id)
 
     return DocumentUploadResponse(
         document_id=doc.id,

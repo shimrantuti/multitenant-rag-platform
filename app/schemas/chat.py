@@ -18,5 +18,6 @@ class SourceCitation(BaseModel):
 class AskResponse(BaseModel):
     question: str
     answer: str
+    cached: bool = False
     latency_ms: float
     sources: list[SourceCitation]
