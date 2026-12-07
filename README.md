@@ -1,10 +1,10 @@
-# Multi-Tenant Enterprise RAG Backend Platform
+﻿# Multi-Tenant Enterprise RAG Backend Platform
 
 A production-grade document Q&A backend built with **FastAPI**, **Async SQLAlchemy**, **PostgreSQL (`pgvector`)**, **Redis**, and **Docker**. Multiple organizations (tenants) can upload private documents and query them safely with strict data isolation and verifiable citations.
 
 ---
 
-## Architecture & Progress (Steps 1–5)
+## Architecture & Progress (Steps 1â€“5)
 
 ### Step 1 & 2: Infrastructure & Multi-Tenant Database Layer (`docker-compose.yml`, `app/db/`, `app/models/`)
 - **Containerized Services:** Runs PostgreSQL 16 (with `pgvector` for semantic vector search) on host port `5435` and Redis 7 on port `6379` using persistent named volumes.
@@ -25,9 +25,9 @@ A production-grade document Q&A backend built with **FastAPI**, **Async SQLAlche
 - Converts chunks into 384-dimensional embeddings locally using `sentence-transformers/all-MiniLM-L6-v2` (zero external API cost) and stores them in `pgvector`.
 
 ### Step 5: Grounded RAG Q&A Engine (`app/schemas/chat.py`, `app/services/rag.py`, `app/api/chat.py`)
-- **Strict Input/Output Contracts:** Validated `AskRequest` (`question` length `2–1000`, `top_k` capped `1–5`) and `AskResponse` (`question`, `answer`, `latency_ms`, and verifiable `sources` with `filename`, `page_number`, `chunk_index`, and `snippet`).
+- **Strict Input/Output Contracts:** Validated `AskRequest` (`question` length `2â€“1000`, `top_k` capped `1â€“5`) and `AskResponse` (`question`, `answer`, `latency_ms`, and verifiable `sources` with `filename`, `page_number`, `chunk_index`, and `snippet`).
 - **Tenant-Isolated Vector Retrieval & Deduplication:** Encodes user questions into 384-dim embeddings and queries `pgvector` using cosine distance (`<=>`), pre-filtered with `WHERE org_id = current_user.org_id`, with chunk-level deduplication to prevent repeated citations.
-- **Production LLM Integration (`google-genai` / `gemini-3.5-flash-lite`):** Configured with a context-only grounding prompt, `temperature=0.2` to prevent hallucinations, and `max_output_tokens=512` to control token usage.
+- **Production LLM Integration (`google-genai` / `gemini-3.5-flash-lite`):** Configured with a synthesis-enabled grounding prompt (allows cross-chunk comparison/summarization strictly from retrieved context while blocking outside hallucinations), `temperature=0.2`, and `max_output_tokens=512` to control token usage.
 - **Resiliency & Non-Blocking Concurrency:** Added `latency_ms` telemetry (`time.perf_counter()`), a `20s` HTTP timeout, worker-thread offloading via `asyncio.to_thread()`, and a 2-level graceful fallback returning the top document excerpt if the LLM API is unavailable or unconfigured.
 
 ---
@@ -36,7 +36,7 @@ A production-grade document Q&A backend built with **FastAPI**, **Async SQLAlche
 
 - **Zero Cross-Tenant Data Leakage:** Pre-filtering vectors by `org_id` in SQL guarantees organizations never retrieve another tenant's data.
 - **Verifiable & Grounded Answers:** Low temperature (`0.2`), strict context-bound prompting, and exact page citations keep answers auditable (~1.0s end-to-end latency).
-- **Cost & Abuse Control:** Bounding `top_k` (`1–5`) and `max_output_tokens` (`512`) prevents runaway token consumption.
+- **Cost & Abuse Control:** Bounding `top_k` (`1â€“5`) and `max_output_tokens` (`512`) prevents runaway token consumption.
 - **High Availability:** External LLM errors, timeouts, or missing API keys degrade gracefully into Fallback Mode instead of throwing `500 Internal Server Error`.
 - **Non-Blocking Event Loop:** Offloading CPU-bound embedding inference and synchronous LLM calls to worker threads keeps FastAPI responsive under concurrent load.
 
