@@ -1,4 +1,5 @@
-﻿from uuid import UUID
+﻿import asyncio
+from uuid import UUID
 from google import genai
 from google.genai import types
 from sqlalchemy import select
@@ -8,6 +9,15 @@ from app.core.config import settings
 from app.models.document import Document, DocumentChunk
 from app.services.ingestion import embedding_model
 
+_gemini_client = (
+    genai.Client(
+        api_key=settings.GEMINI_API_KEY.strip(),
+        http_options=types.HttpOptions(timeout=20000),  # 20-second hard timeout
+    )
+    if settings.GEMINI_API_KEY
+    else None
+)
+
 
 async def retrieve_relevant_chunks(
     question: str,
@@ -15,26 +25,41 @@ async def retrieve_relevant_chunks(
     db: AsyncSession,
     top_k: int = 3,
 ):
-    query_vector = embedding_model.encode(question, convert_to_numpy=True).tolist()
+    query_vector = await asyncio.to_thread(
+        lambda: embedding_model.encode(question, convert_to_numpy=True).tolist()
+    )
 
     stmt = (
         select(DocumentChunk, Document.filename)
         .join(Document, DocumentChunk.document_id == Document.id)
         .where(DocumentChunk.org_id == org_id)
         .order_by(DocumentChunk.embedding.cosine_distance(query_vector))
-        .limit(top_k)
+        .limit(top_k * 3)
     )
     result = await db.execute(stmt)
-    return result.all()
+    rows = result.all()
+
+    # Deduplicate identical chunks (in case the same PDF was uploaded multiple times)
+    unique_matches = []
+    seen_texts = set()
+    for chunk, filename in rows:
+        normalized_text = chunk.content.strip()
+        if normalized_text not in seen_texts:
+            seen_texts.add(normalized_text)
+            unique_matches.append((chunk, filename))
+        if len(unique_matches) == top_k:
+            break
+
+    return unique_matches
 
 
-def generate_grounded_answer(question: str, contexts: list[str]) -> str:
+def _call_gemini_sync(question: str, contexts: list[str]) -> str:
     if not contexts:
         return "I could not find any relevant information in your organization's uploaded documents."
 
     joined_context = "\n\n---\n\n".join(contexts)
 
-    if not settings.GEMINI_API_KEY:
+    if not _gemini_client:
         return (
             "[Fallback Mode - GEMINI_API_KEY not set] Top matching excerpt from your document:\n\n"
             + contexts[0]
@@ -51,9 +76,8 @@ Question: {question}
 Answer:"""
 
     try:
-        client = genai.Client(api_key=settings.GEMINI_API_KEY.strip())
-        response = client.models.generate_content(
-            model="gemini-3.8-flash",
+        response = _gemini_client.models.generate_content(
+            model="gemini-3.5-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(
                 max_output_tokens=512,
@@ -66,3 +90,7 @@ Answer:"""
             f"[Fallback Mode - {type(e).__name__}: {e}] "
             f"Top matching excerpt from your document:\n\n{contexts[0]}"
         )
+
+
+async def generate_grounded_answer(question: str, contexts: list[str]) -> str:
+    return await asyncio.to_thread(_call_gemini_sync, question, contexts)

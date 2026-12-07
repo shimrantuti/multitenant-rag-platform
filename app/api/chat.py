@@ -27,7 +27,7 @@ async def ask_question(
     )
 
     contexts = [chunk.content for chunk, _ in matches]
-    answer = generate_grounded_answer(payload.question, contexts)
+    answer = await generate_grounded_answer(payload.question, contexts)
 
     latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
