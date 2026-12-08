@@ -1,122 +1,167 @@
-﻿# Multi-Tenant Enterprise RAG Backend Platform
+# Multi-Tenant RAG Backend
 
-A production-grade document Q&A backend built with **FastAPI**, **Async SQLAlchemy**, **PostgreSQL (`pgvector`)**, **Redis**, and **Docker**. Multiple organizations (tenants) can upload private documents and query them safely with strict data isolation and verifiable citations.
+A backend where each organization (tenant) uploads its own PDF/TXT documents and asks questions that are answered **only from those documents**, with source citations (file name, page, snippet). Many organizations share one deployment, and each can only see its own data.
 
----
+**Status:** working prototype. Core features work and pass an end-to-end smoke test; reliability features (background queue, automated tests, migrations) are on the roadmap below.
 
-## Architecture & Progress (Steps 1â€“5)
+## Features
 
-### Step 1 & 2: Infrastructure & Multi-Tenant Database Layer (`docker-compose.yml`, `app/db/`, `app/models/`)
-- **Containerized Services:** Runs PostgreSQL 16 (with `pgvector` for semantic vector search) on host port `5435` and Redis 7 on port `6379` using persistent named volumes.
-- **Async Database Engine:** Uses `asyncpg` and SQLAlchemy async sessions so concurrent requests execute without blocking.
-- **Multi-Tenant Schema:**
-  - `organizations` & `users`: Stores tenants and users with UUIDv4 primary keys, roles (`admin`, `member`), and `org_id` isolation.
-  - `documents` & `document_chunks`: Tracks uploaded files (`pending` -> `completed`) and stores overlapping text chunks alongside `page_number`, `chunk_index`, and `384`-dimensional vectors. `org_id` is denormalized onto `document_chunks` for fast, join-free vector filtering.
-- **Health Check (`app/main.py`):** Automatically enables `pgvector` and initializes tables on startup, exposing `GET /health` to verify database connectivity.
+- **Authentication:** signup (creates an organization and its admin user), login with JWT, `GET /auth/me`. Passwords are hashed with bcrypt.
+- **Tenant isolation:** every document and chunk row carries an `org_id`, and every query filters by the logged-in user's `org_id`.
+- **Document ingestion:** `.pdf` and `.txt` uploads (max 10 MB). Text is split into overlapping chunks (500 characters, 50 overlap) with page numbers kept, embedded locally, and stored in PostgreSQL with pgvector. Document status moves `processing` -> `completed` or `failed`.
+- **Grounded Q&A:** the question is embedded, the closest chunks are found with cosine similarity, and Gemini answers using only those chunks. The response includes the sources. If the LLM is unavailable, the API returns the top matching excerpt instead (Fallback Mode).
+- **Redis answer cache:** answers are cached per organization for 1 hour. Uploading a new document bumps a per-organization version number, which invalidates that organization's old cache entries in O(1) without scanning keys.
+- **Rate limiting:** sliding window per user (10 questions per 60 seconds) using a Redis sorted set. Over the limit returns `429` with a `Retry-After` header.
+- **Test UI:** a simple single-page interface at `/` and interactive API docs at `/docs`.
 
-### Step 3: Authentication & Tenant Authorization (`app/api/auth.py`, `app/api/deps.py`, `app/core/security.py`)
-- Built `POST /auth/signup`, `POST /auth/login`, and `GET /auth/me` using `bcrypt` password hashing and `JWT` access tokens.
-- Every protected request resolves `current_user` and `org_id` from the JWT token so organizations can only access their own documents and chunks.
-- Configured CORS middleware for seamless frontend integration.
+## Architecture
 
-### Step 4: Document Ingestion & Embedding Pipeline (`app/services/ingestion.py`, `app/api/documents.py`)
-- Built `POST /documents/upload` and `GET /documents/` supporting `.pdf` (page-by-page extraction via `pypdf`) and `.txt` files.
-- Splits extracted text into overlapping chunks (`chunk_size=500`, `overlap=50`) while preserving exact page metadata.
-- Converts chunks into 384-dimensional embeddings locally using `sentence-transformers/all-MiniLM-L6-v2` (zero external API cost) and stores them in `pgvector`.
+```mermaid
+flowchart LR
+    U[Client / Browser] -->|JWT| API[FastAPI]
+    API --> PG[(PostgreSQL + pgvector)]
+    API --> R[(Redis: cache + rate limit)]
+    API --> EMB[Local embedding model<br/>all-MiniLM-L6-v2]
+    API --> LLM[Gemini API]
+```
 
-### Step 5: Grounded RAG Q&A Engine (`app/schemas/chat.py`, `app/services/rag.py`, `app/api/chat.py`)
-- **Strict Input/Output Contracts:** Validated `AskRequest` (`question` length `2â€“1000`, `top_k` capped `1â€“5`) and `AskResponse` (`question`, `answer`, `latency_ms`, and verifiable `sources` with `filename`, `page_number`, `chunk_index`, and `snippet`).
-- **Tenant-Isolated Vector Retrieval & Deduplication:** Encodes user questions into 384-dim embeddings and queries `pgvector` using cosine distance (`<=>`), pre-filtered with `WHERE org_id = current_user.org_id`, with chunk-level deduplication to prevent repeated citations.
-- **Production LLM Integration (`google-genai` / `gemini-3.5-flash-lite`):** Configured with a synthesis-enabled grounding prompt (allows cross-chunk comparison/summarization strictly from retrieved context while blocking outside hallucinations), `temperature=0.2`, and `max_output_tokens=512` to control token usage.
-- **Resiliency & Non-Blocking Concurrency:** Added `latency_ms` telemetry (`time.perf_counter()`), a `20s` HTTP timeout, worker-thread offloading via `asyncio.to_thread()`, and a 2-level graceful fallback returning the top document excerpt if the LLM API is unavailable or unconfigured.
+**Upload flow:** validate file type and size -> extract text (worker thread) -> save `Document` as `processing` -> chunk -> embed (worker thread) -> save chunks with `org_id` -> mark `completed` (or `failed` on error) -> bump the organization's cache version.
 
----
+**Ask flow:** check rate limit -> look up cache (key includes `org_id`, document version, question, `top_k`) -> on a miss: embed question -> vector search filtered by `org_id` -> deduplicate chunks -> Gemini answer -> cache it (not cached if Fallback Mode).
 
-## Engineering Impact (Why It Matters)
+## Tech stack
 
-- **Zero Cross-Tenant Data Leakage:** Pre-filtering vectors by `org_id` in SQL guarantees organizations never retrieve another tenant's data.
-- **Verifiable & Grounded Answers:** Low temperature (`0.2`), strict context-bound prompting, and exact page citations keep answers auditable (~1.0s end-to-end latency).
-- **Cost & Abuse Control:** Bounding `top_k` (`1â€“5`) and `max_output_tokens` (`512`) prevents runaway token consumption.
-- **High Availability:** External LLM errors, timeouts, or missing API keys degrade gracefully into Fallback Mode instead of throwing `500 Internal Server Error`.
-- **Non-Blocking Event Loop:** Offloading CPU-bound embedding inference and synchronous LLM calls to worker threads keeps FastAPI responsive under concurrent load.
+| Area | Choice |
+|---|---|
+| API | FastAPI, async SQLAlchemy, Pydantic |
+| Database | PostgreSQL 16 with pgvector (384-dimension vectors) |
+| Cache / rate limit | Redis 7 |
+| Embeddings | `sentence-transformers/all-MiniLM-L6-v2`, run locally (no API cost) |
+| LLM | Google Gemini via `google-genai` |
+| Auth | JWT (`python-jose`), bcrypt (`passlib`) |
+| Local infrastructure | Docker Compose (PostgreSQL and Redis) |
 
----
+## API overview
 
-## Errors Faced & How I Fixed Them (Step-by-Step)
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/health` | no | Checks database and Redis connectivity |
+| POST | `/auth/signup` | no | Creates an organization and its admin user |
+| POST | `/auth/login` | no | Form fields `username` (email) and `password`; returns a JWT |
+| GET | `/auth/me` | yes | Current user |
+| POST | `/documents/upload` | yes | Upload `.pdf` or `.txt` (max 10 MB) |
+| GET | `/documents/` | yes | List your organization's documents |
+| POST | `/chat/ask` | yes | Body: `question`, `top_k` (1 to 5); returns answer and sources |
 
-### 1. `[Step 1]` Port Conflicts (`5432`, `5433`, and `8000`)
-- **Problem:** Port `8000` opened an old local app, port `5432` failed authentication against a local PostgreSQL service, and port `5433` was already allocated.
-- **Fix:** Mapped Docker PostgreSQL to host port `5435:5432` in `docker-compose.yml`, updated `DATABASE_URL` in `.env`, and ran FastAPI on port `8001`.
+Full interactive documentation is available at `/docs` while the server is running.
 
-### 2. `[Step 1]` Docker Database Credentials Not Updating
-- **Problem:** Updating credentials in `docker-compose.yml` did not reset an existing PostgreSQL data volume.
-- **Fix:** Ran `docker compose down -v` followed by `docker compose up -d` to reinitialize the database volume cleanly.
+## Project structure
 
-### 3. `[Step 1 & Step 5]` Windows PowerShell Execution Policy & Virtual Environment
-- **Problem:** PowerShell blocked `.\venv\Scripts\Activate.ps1`, and running `pip install` in a new terminal installed packages globally instead of inside `venv`.
-- **Fix:** Ran `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` and activated `.\venv\Scripts\Activate.ps1` before installing dependencies and updating `requirements.txt`.
+```
+app/
+  api/        auth.py, documents.py, chat.py, deps.py   (routes and dependencies)
+  core/       config.py, security.py, redis.py          (settings, JWT/hashing, cache and rate limit)
+  db/         base.py, session.py                       (async engine and sessions)
+  models/     tenant.py, document.py                    (organizations, users, documents, chunks)
+  schemas/    auth.py, document.py, chat.py             (request and response models)
+  services/   ingestion.py, rag.py                      (chunking, embeddings, retrieval, LLM call)
+  main.py                                               (app setup, CORS, health, frontend)
+static/index.html                                       (test UI)
+docker-compose.yml                                      (PostgreSQL + pgvector, Redis)
+smoke_test.py                                           (end-to-end check of a running server)
+.env.example                                            (settings template)
+```
 
-### 4. `[Step 2 & Step 4]` DNS Resolution Issue (`DNS_PROBE_FINISHED_NXDOMAIN`)
-- **Problem:** `github.com` and external model downloads failed to resolve despite an active internet connection.
-- **Fix:** Switched browser Secure DNS to Cloudflare (`1.1.1.1`) and ran `ipconfig /flushdns`.
+## Getting started
 
-### 5. `[Step 3]` `ERR_CONNECTION_REFUSED` on `127.0.0.1:8001/docs`
-- **Problem:** Docker containers were running, but the FastAPI server had not been started yet.
-- **Fix:** Activated `(venv)` and started the server with `fastapi dev app/main.py --port 8001`.
+Prerequisites: Python 3.11 or newer, Docker Desktop.
 
-### 6. `[Step 3]` `401 Unauthorized` in Swagger UI OAuth2 Login
-- **Problem:** Swagger's Authorize modal sends credentials in a `username` form field, causing login failures when entering an organization name or mismatched email.
-- **Fix:** Mapped `form_data.username` to email lookup in `POST /auth/login` and authenticated with the registered email (`shimran2025@gmail.com`).
-
-### 7. `[Step 5]` Pydantic `extra_forbidden` on `.env` API Key
-- **Problem:** Adding `GEMINI_API_KEY` to `.env` raised `ValidationError: Extra inputs are not permitted` at startup.
-- **Fix:** Declared `GEMINI_API_KEY: str | None = None` and configured `extra="ignore"` in `app/core/config.py`.
-
-### 8. `[Step 5]` Deprecated / Timed-Out Gemini Models, Duplicate Citations & Cold-Start Blocking
-- **Problem:** Deprecated/heavy model names caused `404 NOT_FOUND` or `504 DEADLINE_EXCEEDED`, re-uploading the same PDF returned duplicate source chunks, and synchronous calls blocked the event loop.
-- **Fix:** Switched to `gemini-3.5-flash-lite` with a `20000 ms` timeout on a singleton client, offloaded sync calls via `asyncio.to_thread()`, and added chunk-level deduplication in `retrieve_relevant_chunks()`.
-
----
-
-## How to Run Locally
-
-1. **Start PostgreSQL (`pgvector`) & Redis:**
+1. **Start PostgreSQL (pgvector) and Redis**
    ```powershell
    docker compose up -d
+   ```
+2. **Create and activate a virtual environment, then install dependencies**
+   ```powershell
+   python -m venv venv
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+   .\venv\Scripts\Activate.ps1
+   pip install -r requirements.txt
+   ```
+3. **Create your `.env`** by copying `.env.example` and filling in the values:
+   ```
+   DATABASE_URL=postgresql+asyncpg://rag_user:rag_password@localhost:5435/rag_db
+   REDIS_URL=redis://localhost:6379/0
+   SECRET_KEY=<a long random value>
+   GEMINI_API_KEY=<your key, optional>
+   ```
+   Generate a secret with: `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Without `GEMINI_API_KEY` the API still works and returns the top matching excerpt (Fallback Mode).
+4. **Start the server**
+   ```powershell
+   fastapi dev app/main.py --port 8001
+   ```
+5. **Open** `http://127.0.0.1:8001/docs` (API docs) or `http://127.0.0.1:8001/` (test UI).
 
-2  Create & Activate Virtual Environment:
+Settings are read when the server starts, so restart the server after changing `.env`.
 
-PowerShell
+### Run the smoke test
 
-python -m venv venv
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
-.\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+With the server running, in a second terminal (virtual environment active):
 
-3 Create .env File in Project Root:
+```powershell
+python smoke_test.py
+```
 
-Code snippet
+It creates two throw-away organizations and checks: login, upload and its error cases (corrupt PDF, file over 10 MB, unsupported type), answers with sources, cache hits, **tenant isolation** (organization B cannot see organization A's document), and rate limiting (`429` after 10 requests). Run it at most once per minute, because it uses up the rate limit on purpose.
 
-DATABASE_URL=postgresql+asyncpg://rag_user:rag_password@localhost:5435/rag_db
-REDIS_URL=redis://localhost:6379/0
-SECRET_KEY=your_secret_key_here
-GEMINI_API_KEY=your_gemini_api_key_here
+## Design decisions
 
-4  Start the FastAPI Server:
+- **`org_id` is stored on every chunk,** not only on the document, so tenant filtering during vector search needs no join.
+- **Versioned cache keys** instead of deleting keys: bumping one counter per organization invalidates all of its cached answers without a `KEYS` scan.
+- **Sliding-window rate limiter on a sorted set:** a new request is added first and then counted. If the user is over the limit, that request is removed again, so rejected requests do not extend the lockout.
+- **Local embeddings:** zero API cost and no rate limits while developing. The LLM call sits in one place (`services/rag.py`), so the provider can be swapped.
+- **CPU-heavy work in worker threads** (`asyncio.to_thread`) so PDF parsing and embedding do not freeze the event loop.
+- **Failures are logged on the server,** and the client only gets a generic message. Exception text is never returned to API users.
 
-PowerShell
+## Measured results
 
-fastapi dev app/main.py --port 8001
+From a single run on a local development laptop (not a benchmark):
 
-Verify & Test:
+| Measurement | Result |
+|---|---|
+| Uncached question (embed + vector search + Gemini) | about 1.6 s |
+| Same question, served from Redis | about 5 ms |
+| End-to-end smoke test | 20 of 20 checks passed |
 
-Health check: http://127.0.0.1:8001/health
+A proper load test and a retrieval-quality evaluation are on the roadmap.
 
-Interactive API docs: http://127.0.0.1:8001/docs
+## Known limitations
 
----
+- Ingestion runs inside the upload request. There is no background queue, retry, or dead-letter handling yet, so large files make the upload request slow.
+- No automated test suite or CI yet. Behavior is checked with the manual `smoke_test.py` script.
+- Roles (`admin`, `member`) are stored but not enforced, and there is no way to add a second user to an existing organization.
+- No refresh tokens. Tables are created at startup instead of through Alembic migrations.
+- Retrieval uses vector search only. Short acronyms and exact names can be missed, and there is no similarity threshold or vector index yet.
+- Re-uploading the same file stores duplicate chunks. There is no document delete endpoint.
+- Not deployed. Latency under load has not been measured.
 
-### Step 6: Redis Caching & Sliding-Window Rate Limiting (`app/core/redis.py`, `app/api/chat.py`, `app/api/documents.py`)
-- **Tenant-Isolated & Versioned Query Cache:** Caches grounded Q&A responses in Redis (`TTL = 1 hour`) keyed by `rag:cache:{org_id}:v{doc_version}:{sha256_hash}` so repeated queries bypass embedding and LLM calls (`~3460 ms` -> `~15 ms`, **220x faster** at zero token cost).
-- **Automatic Cache Invalidation (`O(1)`):** Increments `rag:org_version:{org_id}` whenever a tenant uploads a new document (`POST /documents/upload`), invalidating stale answers instantly without expensive Redis `KEYS` scans.
-- **Sliding-Window Rate Limiter (`ZSET`):** Enforces a `10 requests / 60 seconds` per-user limit using atomic Redis pipelines (`ZREMRANGEBYSCORE`, `ZCARD`, `ZADD`, `EXPIRE`), returning `429 Too Many Requests` with a `Retry-After` header under burst traffic.
+## Roadmap
+
+- [ ] pytest suite and CI (tenant isolation, auth, rate limit, upload errors)
+- [ ] Background ingestion with a worker, retries with backoff, and a dead-letter queue
+- [ ] Hybrid retrieval (vector + keyword), HNSW index, duplicate-upload detection
+- [ ] Enforced roles, invite users to an organization, refresh tokens
+- [ ] Alembic migrations and a Dockerfile for the API
+- [ ] Retrieval evaluation (question set and hit-rate, before and after changes)
+- [ ] Deployment or demo video, plus load-test numbers
+
+## Errors I hit and how I fixed them
+
+- **Port conflicts (5432, 5433, 8000).** An old local app and a local PostgreSQL were already using them. Fix: mapped Docker PostgreSQL to `5435:5432` in `docker-compose.yml`, updated `DATABASE_URL`, and ran FastAPI on port 8001.
+- **Docker credentials not updating.** Changing credentials in `docker-compose.yml` does not reset an existing volume. Fix: `docker compose down -v`, then `docker compose up -d`. This deletes the stored data.
+- **PowerShell blocked the virtual environment, and `pip install` went to the global Python.** Fix: `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned`, and activate `venv` before installing.
+- **`DNS_PROBE_FINISHED_NXDOMAIN`.** Fix: switched secure DNS to Cloudflare (`1.1.1.1`) and ran `ipconfig /flushdns`.
+- **`ERR_CONNECTION_REFUSED` on `/docs`.** The containers were up but the FastAPI server was not started.
+- **`401` in Swagger login.** The OAuth2 form sends the email in the `username` field. Fix: look the user up by email in `POST /auth/login`.
+- **Startup `ValidationError` after adding `GEMINI_API_KEY` to `.env`.** Fix: declared the setting in `config.py` and set `extra="ignore"`.
+- **Gemini `404` / `504`, duplicate citations, blocked event loop.** Fix: used a current model with a 20 s timeout on a single shared client, moved the synchronous call to a worker thread, and deduplicated chunks in retrieval.
+- **Upload accepted a 10 MB+ file and returned `500` on a corrupt PDF** (found with the smoke test). Fix: size limit with `413`, parsing errors return `400`, embedding moved off the event loop, and failures mark the document `failed`.
