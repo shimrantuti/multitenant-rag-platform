@@ -1,4 +1,5 @@
-﻿import asyncio
+import asyncio
+import logging
 from uuid import UUID
 from google import genai
 from google.genai import types
@@ -8,6 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.models.document import Document, DocumentChunk
 from app.services.ingestion import embedding_model
+
+logger = logging.getLogger(__name__)
 
 _gemini_client = (
     genai.Client(
@@ -85,9 +88,11 @@ Answer:"""
             ),
         )
         return (response.text or "").strip() or "No answer generated."
-    except Exception as e:
+    except Exception:
+        # Log the real error on the server only; do not send exception text to the client.
+        logger.exception("Gemini call failed, returning fallback excerpt")
         return (
-            f"[Fallback Mode - {type(e).__name__}: {e}] "
+            "[Fallback Mode - LLM unavailable] "
             f"Top matching excerpt from your document:\n\n{contexts[0]}"
         )
 
