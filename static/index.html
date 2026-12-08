@@ -1,0 +1,513 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Enterprise Multi-Tenant RAG (React)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    function Navbar({ user, onLogout }) {
+      return (
+        <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-white">
+              R
+            </div>
+            <div>
+              <h1 className="font-semibold text-base tracking-tight">Enterprise Multi-Tenant RAG</h1>
+              <p className="text-xs text-slate-400">React • FastAPI • pgvector • Redis Cache • Gemini</p>
+            </div>
+          </div>
+
+          {user && (
+            <div className="flex items-center gap-4">
+              <div className="text-right">
+                <div className="text-xs font-medium text-slate-200">
+                  {user.email} ({user.role})
+                </div>
+                <div className="text-[11px] text-indigo-400 font-mono">
+                  Tenant ID: {user.org_id}
+                </div>
+              </div>
+              <button
+                onClick={onLogout}
+                className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-rose-600/80 rounded-md transition"
+              >
+                Logout
+              </button>
+            </div>
+          )}
+        </header>
+      );
+    }
+
+    function AuthView({ onSuccess }) {
+      const [mode, setMode] = useState("login");
+      const [orgName, setOrgName] = useState("");
+      const [email, setEmail] = useState("");
+      const [password, setPassword] = useState("");
+      const [error, setError] = useState("");
+      const [loading, setLoading] = useState(false);
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        setError("");
+        setLoading(true);
+        try {
+          let res;
+          if (mode === "signup") {
+            res = await fetch("/auth/signup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ org_name: orgName.trim(), email: email.trim(), password }),
+            });
+          } else {
+            const form = new URLSearchParams();
+            form.append("username", email.trim());
+            form.append("password", password);
+            res = await fetch("/auth/login", {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: form,
+            });
+          }
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Authentication failed");
+          onSuccess(data.access_token);
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      return (
+        <main className="flex-1 flex items-center justify-center p-4 min-h-[calc(100vh-57px)]">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+            <div className="flex gap-2 mb-6 bg-slate-950 p-1 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => { setMode("login"); setError(""); }}
+                className={`flex-1 py-2 text-sm font-medium rounded-md transition ${
+                  mode === "login" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => { setMode("signup"); setError(""); }}
+                className={`flex-1 py-2 text-sm font-medium rounded-md transition ${
+                  mode === "signup" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Create Workspace
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {mode === "signup" && (
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Organization / Company Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={orgName}
+                    onChange={(e) => setOrgName(e.target.value)}
+                    placeholder="e.g., Acme Corp"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Work Email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="shimran2025@gmail.com"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {error && <p className="text-xs text-rose-400">{error}</p>}
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg text-sm font-medium transition"
+              >
+                {loading
+                  ? "Please wait..."
+                  : mode === "signup"
+                  ? "Create Organization & Sign Up"
+                  : "Sign In to Workspace"}
+              </button>
+            </form>
+          </div>
+        </main>
+      );
+    }
+
+    function Sidebar({ token, documents, onRefreshDocs }) {
+      const [uploadMsg, setUploadMsg] = useState(null);
+      const [uploading, setUploading] = useState(false);
+
+      const handleUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setUploading(true);
+        setUploadMsg({ type: "info", text: `Uploading & embedding "${file.name}"...` });
+
+        const formData = new FormData();
+        formData.append("file", file);
+
+        try {
+          const res = await fetch("/documents/upload", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Upload failed");
+
+          setUploadMsg({
+            type: "success",
+            text: `Indexed "${data.filename}" (${data.chunks_created} chunks). Redis cache refreshed!`,
+          });
+          await onRefreshDocs();
+        } catch (err) {
+          setUploadMsg({ type: "error", text: err.message });
+        } finally {
+          setUploading(false);
+          e.target.value = "";
+        }
+      };
+
+      return (
+        <aside className="lg:col-span-4 xl:col-span-3 border-r border-slate-800 bg-slate-900/40 p-4 flex flex-col gap-4">
+          <div>
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+              Upload Knowledge (.PDF / .TXT)
+            </h2>
+            <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-xl p-4 cursor-pointer bg-slate-900/60 transition">
+              <span className="text-xs text-slate-300 font-medium">
+                {uploading ? "Processing document..." : "Click to select PDF or TXT"}
+              </span>
+              <span className="text-[11px] text-slate-500 mt-1">Isolated to your Organization ID</span>
+              <input
+                type="file"
+                accept=".pdf,.txt"
+                disabled={uploading}
+                onChange={handleUpload}
+                className="hidden"
+              />
+            </label>
+            {uploadMsg && (
+              <p
+                className={`text-xs mt-2 ${
+                  uploadMsg.type === "error"
+                    ? "text-rose-400"
+                    : uploadMsg.type === "success"
+                    ? "text-emerald-400"
+                    : "text-indigo-400"
+                }`}
+              >
+                {uploadMsg.text}
+              </p>
+            )}
+          </div>
+
+          <div className="flex-1 flex flex-col min-h-0">
+            <div className="flex items-center justify-between mb-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Indexed Documents ({documents.length})
+              </h2>
+              <button onClick={onRefreshDocs} className="text-[11px] text-indigo-400 hover:underline">
+                Refresh
+              </button>
+            </div>
+
+            <div className="space-y-2 overflow-y-auto pr-1 text-xs">
+              {documents.length === 0 ? (
+                <p className="text-slate-500">No documents uploaded yet.</p>
+              ) : (
+                documents.map((doc) => (
+                  <div
+                    key={doc.id}
+                    className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between"
+                  >
+                    <div className="truncate pr-2">
+                      <div className="font-medium text-slate-200 truncate" title={doc.filename}>
+                        {doc.filename}
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono">{doc.id.slice(0, 8)}...</div>
+                    </div>
+                    <span className="px-2 py-0.5 text-[10px] rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      {doc.status}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </aside>
+      );
+    }
+
+    function ChatPanel({ token }) {
+      const [messages, setMessages] = useState([]);
+      const [question, setQuestion] = useState("");
+      const [topK, setTopK] = useState(3);
+      const [loading, setLoading] = useState(false);
+      const bottomRef = useRef(null);
+
+      useEffect(() => {
+        bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+      }, [messages, loading]);
+
+      const handleAsk = async (e) => {
+        e.preventDefault();
+        const trimmed = question.trim();
+        if (!trimmed || loading) return;
+
+        setMessages((prev) => [...prev, { role: "user", text: trimmed }]);
+        setQuestion("");
+        setLoading(true);
+
+        try {
+          const res = await fetch("/chat/ask", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ question: trimmed, top_k: topK }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || `Error ${res.status}`);
+
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              answer: data.answer,
+              cached: data.cached,
+              latency_ms: data.latency_ms,
+              sources: data.sources || [],
+            },
+          ]);
+        } catch (err) {
+          setMessages((prev) => [...prev, { role: "error", text: err.message }]);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      return (
+        <section className="lg:col-span-8 xl:col-span-9 flex flex-col h-[calc(100vh-57px)]">
+          <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 max-w-2xl">
+              <p className="text-sm text-slate-200 font-medium">
+                Welcome to your React-powered RAG Knowledge Assistant.
+              </p>
+              <p className="text-xs text-slate-400 mt-1">
+                Ask questions grounded strictly in your organization's uploaded PDFs/TXTs with page citations and sub-20ms Redis caching.
+              </p>
+            </div>
+
+            {messages.map((msg, idx) => {
+              if (msg.role === "user") {
+                return (
+                  <div key={idx} className="flex justify-end">
+                    <div className="bg-indigo-600 text-white rounded-2xl rounded-br-sm px-4 py-2.5 max-w-2xl text-sm">
+                      {msg.text}
+                    </div>
+                  </div>
+                );
+              }
+              if (msg.role === "error") {
+                return (
+                  <div
+                    key={idx}
+                    className="bg-rose-950/60 border border-rose-800 text-rose-300 rounded-xl p-3 max-w-2xl text-xs"
+                  >
+                    ⚠️ {msg.text}
+                  </div>
+                );
+              }
+              return (
+                <div
+                  key={idx}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl rounded-bl-sm p-4 max-w-3xl space-y-3"
+                >
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-400">Grounded Answer</span>
+                    {msg.cached ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        ⚡ Redis Cache Hit • {msg.latency_ms} ms
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                        🤖 Live RAG + Gemini • {msg.latency_ms} ms
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="text-sm text-slate-100 whitespace-pre-line leading-relaxed">
+                    {msg.answer}
+                  </div>
+
+                  {msg.sources.length > 0 && (
+                    <details className="pt-2 border-t border-slate-800">
+                      <summary className="text-xs text-slate-400 cursor-pointer hover:text-indigo-400">
+                        View {msg.sources.length} Source Citations
+                      </summary>
+                      <div className="mt-2 space-y-2">
+                        {msg.sources.map((s, sIdx) => (
+                          <div
+                            key={sIdx}
+                            className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between text-indigo-400 font-medium mb-1">
+                              <span>📄 {s.filename}</span>
+                              <span>
+                                Page {s.page_number ?? "-"} • Chunk #{s.chunk_index}
+                              </span>
+                            </div>
+                            <p className="text-slate-400">{s.snippet}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </div>
+              );
+            })}
+            <div ref={bottomRef} />
+          </div>
+
+          <form onSubmit={handleAsk} className="border-t border-slate-800 bg-slate-900/80 p-4">
+            <div className="max-w-4xl mx-auto flex gap-3">
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={1000}
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="Ask a question from your uploaded documents (e.g., What are ACID properties?)..."
+                className="flex-1 px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm focus:outline-none focus:border-indigo-500"
+              />
+              <select
+                value={topK}
+                onChange={(e) => setTopK(Number(e.target.value))}
+                className="px-3 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-300"
+              >
+                <option value={3}>Top 3 chunks</option>
+                <option value={1}>Top 1 chunk</option>
+                <option value={5}>Top 5 chunks</option>
+              </select>
+              <button
+                type="submit"
+                disabled={loading}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-xl text-sm font-medium transition"
+              >
+                {loading ? "Thinking..." : "Ask"}
+              </button>
+            </div>
+          </form>
+        </section>
+      );
+    }
+
+    function App() {
+      const [token, setToken] = useState(() => localStorage.getItem("rag_token"));
+      const [user, setUser] = useState(null);
+      const [documents, setDocuments] = useState([]);
+
+      const handleLogout = () => {
+        localStorage.removeItem("rag_token");
+        setToken(null);
+        setUser(null);
+        setDocuments([]);
+      };
+
+      const fetchDocuments = async (activeToken = token) => {
+        if (!activeToken) return;
+        const res = await fetch("/documents/", {
+          headers: { Authorization: `Bearer ${activeToken}` },
+        });
+        if (res.ok) {
+          setDocuments(await res.json());
+        }
+      };
+
+      useEffect(() => {
+        if (!token) return;
+        (async () => {
+          try {
+            const res = await fetch("/auth/me", {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!res.ok) return handleLogout();
+            const me = await res.json();
+            setUser(me);
+            await fetchDocuments(token);
+          } catch {
+            handleLogout();
+          }
+        })();
+      }, [token]);
+
+      const handleAuthSuccess = (newToken) => {
+        localStorage.setItem("rag_token", newToken);
+        setToken(newToken);
+      };
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          <Navbar user={user} onLogout={handleLogout} />
+          {!user ? (
+            <AuthView onSuccess={handleAuthSuccess} />
+          ) : (
+            <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+              <Sidebar
+                token={token}
+                documents={documents}
+                onRefreshDocs={() => fetchDocuments(token)}
+              />
+              <ChatPanel token={token} />
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
