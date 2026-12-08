@@ -1,7 +1,7 @@
-﻿import hashlib
+import hashlib
 import json
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
 from fastapi import HTTPException, status
 import redis.asyncio as redis
 
@@ -41,20 +41,27 @@ async def set_cached_rag_response(cache_key: str, payload: dict) -> None:
 
 
 async def enforce_sliding_window_rate_limit(org_id: UUID, user_id: UUID) -> None:
-    """Sliding-window rate limiter using Redis Sorted Set (ZSET)."""
+    """Sliding-window rate limiter using a Redis Sorted Set (ZSET).
+
+    We add this request first, then count. If we are over the limit, we remove the request we
+    just added, so rejected requests do NOT count against the user. Adding before counting
+    also means two simultaneous requests cannot both slip in under the limit.
+    """
     key = f"rag:ratelimit:{org_id}:{user_id}"
     now = time.time()
     window_start = now - RATE_LIMIT_WINDOW_SECONDS
+    member = f"{now}:{uuid4().hex}"  # unique, so two requests in the same instant don't collide
 
     pipe = redis_client.pipeline()
     pipe.zremrangebyscore(key, 0, window_start)
+    pipe.zadd(key, {member: now})
     pipe.zcard(key)
-    pipe.zadd(key, {f"{now}": now})
     pipe.expire(key, RATE_LIMIT_WINDOW_SECONDS)
     results = await pipe.execute()
 
-    current_count = results[1]
-    if current_count >= RATE_LIMIT_MAX_REQUESTS:
+    current_count = results[2]
+    if current_count > RATE_LIMIT_MAX_REQUESTS:
+        await redis_client.zrem(key, member)
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Rate limit exceeded: max {RATE_LIMIT_MAX_REQUESTS} questions per {RATE_LIMIT_WINDOW_SECONDS}s.",
