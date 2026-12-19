@@ -1,5 +1,7 @@
 ﻿# Multi-Tenant RAG Backend
 
+[![CI Pipeline](https://github.com/shimrantuti/multitenant-rag-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/shimrantuti/multitenant-rag-platform/actions/workflows/ci.yml)
+
 A backend where each organization (tenant) uploads its own PDF/TXT documents and asks questions that are answered **only from those documents**, with source citations (file name, page, snippet). Many organizations share one deployment, and each can only see its own data.
 
 **Status:** containerized & CI-ready prototype. Core features pass automated async tests (`pytest`), run as a single-command Docker Compose stack (`rag_postgres`, `rag_redis`, `rag_api`), and include a GitHub Actions CI workflow. Reliability features (background queue, Alembic migrations, hybrid retrieval) are on the roadmap below.
@@ -424,3 +426,4 @@ A proper load test and a retrieval-quality evaluation are on the roadmap.
 - **Startup `ValidationError` after adding `GEMINI_API_KEY` to `.env`.** Fix: declared the setting in `config.py` and set `extra="ignore"`.
 - **Gemini `404` / `504`, duplicate citations, blocked event loop.** Fix: used a current model with a 20 s timeout on a single shared client, moved the synchronous call to a worker thread, and deduplicated chunks in retrieval.
 - **Upload accepted a 10 MB+ file and returned `500` on a corrupt PDF** (found with the smoke test). Fix: size limit with `413`, parsing errors return `400`, embedding moved off the event loop, and failures mark the document `failed`.
+- **CI failed with `ValidationError: DATABASE_URL, REDIS_URL, SECRET_KEY` missing.** GitHub's runner has no `.env`, no PostgreSQL and no Redis. Fix: added `pgvector` and Redis service containers with health checks and the three environment variables to the workflow, and created the schema in a session-scoped pytest fixture, because `ASGITransport` does not run the app lifespan.
