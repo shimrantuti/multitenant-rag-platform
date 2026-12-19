@@ -59,8 +59,17 @@ async def test_unauthenticated_access_blocked(client: AsyncClient):
     res_chat = await client.post("/chat/ask", json={"question": "What is WFH?", "top_k": 3})
     assert res_chat.status_code == 401
 
-
 @pytest.mark.asyncio
 async def test_upload_rejects_invalid_extension(client: AsyncClient):
     token = await get_token(
-        client, "Test
+        client, "Test Org Upload", "upload_test@example.com", "StrongPassword123!"
+    )
+
+    fake_exe = io.BytesIO(b"MZ fake binary")
+    res = await client.post(
+        "/documents/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("malware.exe", fake_exe, "application/octet-stream")},
+    )
+    assert res.status_code == 400
+    assert "Only .pdf and .txt" in res.json()["detail"]
